@@ -48,7 +48,7 @@ target "backend" {
   args = {
     DOCS_BACKEND_PLUGINS = "${BACKEND_PLUGINS}"
   }
-  tags = ["${REGISTRY}${REGISTRY != "" ? "/" : ""}docs-backend:${TAG}"]
+  tags = ["${REGISTRY}${REGISTRY != "" ? "/" : ""}docs-${NAME}-backend:${TAG}"]
   labels = merge({
     "org.opencontainers.image.source"   = "${SOURCE_URL}"
     "org.opencontainers.image.version"  = "${TAG}"
@@ -70,7 +70,7 @@ target "frontend" {
   args = {
     DOCS_FRONTEND_PLUGINS = "${FRONTEND_PLUGINS}"
   }
-  tags = ["${REGISTRY}${REGISTRY != "" ? "/" : ""}docs-frontend:${TAG}"]
+  tags = ["${REGISTRY}${REGISTRY != "" ? "/" : ""}docs-${NAME}-frontend:${TAG}"]
   labels = merge({
     "org.opencontainers.image.source"   = "${SOURCE_URL}"
     "org.opencontainers.image.version"  = "${TAG}"

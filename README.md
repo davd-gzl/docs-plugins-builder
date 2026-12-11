@@ -1,7 +1,7 @@
 # docs-plugins-builder
 
-Builds, verifies and publishes two Docker images — `docs-backend` and
-`docs-frontend` — that bundle a pinned version of La Suite Docs with an exact,
+Builds, verifies and publishes two Docker images — `docs-<name>-backend` and
+`docs-<name>-frontend` — that bundle a pinned version of La Suite Docs with an exact,
 pinned set of backend (pip) and frontend (npm) plugins, then pushes them to a
 container registry. The repository is meant to be forked: a fork edits
 `builder.yaml`, and everything else follows from it.
@@ -125,7 +125,7 @@ usage). Every subcommand that acts needs a Docker installation;
 - **`build`** — resolves the same inputs, packs every git and local plugin
   entry into `.builder/plugins/` (wiped first) in throwaway `node`/`python`
   containers, then runs `docker buildx bake --load` on the `default` group,
-  producing `docs-backend:<tag>` and `docs-frontend:<tag>`. The
+  producing `docs-<name>-backend:<tag>` and `docs-<name>-frontend:<tag>`. The
   `org.opencontainers.image.source` label needs `GITHUB_REPOSITORY`
   (owner/repo, as GitHub CI sets it) or `SOURCE_URL`; `build` refuses to
   start when neither is set.
@@ -138,7 +138,7 @@ usage). Every subcommand that acts needs a Docker installation;
   compose stack (`docker/smoke-compose.yml`) up — backend on Postgres, nginx
   frontend — and the stack's `checks` service asserts that `apps` appears in
   `/api/v1.0/config/`'s `FEATURES` list and that the frontend serves
-  `/apps/<app>/` for each. `checks` boots the baked `docs-backend` image
+  `/apps/<app>/` for each. `checks` boots the baked backend image
   itself, so it can also apply its migrations against the stack's fresh,
   throwaway Postgres and then assert `migrate --check` and
   `makemigrations --check --dry-run`: a Docs commit or plugin whose models
@@ -146,12 +146,12 @@ usage). Every subcommand that acts needs a Docker installation;
   the next deploy. The stack is always torn down, success or failure.
   Plugin runtime settings can be passed via `docker/plugins.env` (gitignored;
   `SMOKE_PLUGINS_ENV_FILE` overrides the path).
-- **`push`** — logs in to `REGISTRY` with `REGISTRY_USERNAME` and
+- **`push`** — logs in to the registry with `REGISTRY_USERNAME` and
   `REGISTRY_PASSWORD` (read from the environment only, never from a file) when
   both are set, or uses the `docker login` you already did by hand when neither
   is, and pushes the exact two images `smoke` just verified, then prints a Helm
-  values snippet for them. Refuses before any Docker call when `REGISTRY` is
-  empty or only one of the two credentials is set, and refuses — before `docker login` —
+  values snippet for them. Refuses when neither `REGISTRY` nor `builder.yaml`
+  names a registry, or when only one of the two credentials is set, and refuses — before `docker login` —
   a build containing a local plugin source, naming the offending `path`s: a
   folder's content cannot be reproduced later. That refusal is separate from
   the unreleased-Docs-SHA state, which only labels the images
@@ -159,9 +159,9 @@ usage). Every subcommand that acts needs a Docker installation;
 
 ## Image names and tags
 
-Image names are fixed — `<REGISTRY>/docs-backend` and `<REGISTRY>/docs-frontend`
-(no prefix when `REGISTRY` is empty), so a fork owns exactly two registry
-packages. The tag is computed from exact content and never moves:
+Images are named `<REGISTRY>/docs-<name>-backend` and
+`<REGISTRY>/docs-<name>-frontend` (no prefix when `REGISTRY` is empty), so each
+image set owns exactly two registry repositories. The tag is computed from exact content and never moves:
 
 - `<hash>` = first 8 hex characters of `sha256(DOCS_SHA + BACKEND_PLUGINS +
   FRONTEND_PLUGINS)`, each list entry contributing its resolved form: a
@@ -185,8 +185,8 @@ Docs commit `add4014204415bf85172fc469154f12e556c0abe`):
 - `DOCS_SHA` = `add4014204415bf85172fc469154f12e556c0abe`
 - `hash` = `929ca8e5`
 - tag = `add4014-lti-929ca8e5`
-- images = `docs-backend:add4014-lti-929ca8e5` and
-  `docs-frontend:add4014-lti-929ca8e5`
+- images = `docs-lti-backend:add4014-lti-929ca8e5` and
+  `docs-lti-frontend:add4014-lti-929ca8e5`
 
 Once a released Docs version is set (say `4.2.0`), the same plugins give
 `4.2.0-lti-<hash>` where `<hash>` follows from the SHA `v4.2.0` resolved that
@@ -221,7 +221,8 @@ local source.
    and chains `test` (a no-op until a fork sets `TEST_COMMAND`) → `build` →
    `smoke` → `push`. Every push and pull request also runs `ci.yml`:
    shellcheck on `builder` and the bats suite, both from pinned Docker images.
-5. GHCR: the first push creates the `docs-backend` and `docs-frontend`
+5. GHCR: the first push creates the `docs-<name>-backend` and
+   `docs-<name>-frontend`
    packages under `ghcr.io/<owner>`. Make each one public once by hand
    (package settings → change visibility); the `source` label links the
    package page back to your fork's repository.

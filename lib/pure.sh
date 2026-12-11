@@ -122,6 +122,15 @@ classify_git_ref() {
   if [[ "$1" =~ ^[0-9a-f]{40}$ ]]; then printf 'sha\n'; else printf 'ref\n'; fi
 }
 
+# The full reference of one image, backend or frontend: NAME is part of the
+# repository name, so each image set publishes to its own two repositories.
+# NAME is read from builder.yaml by lib/sources.sh.
+# shellcheck disable=SC2153
+image_ref() {
+  local side="$1" tag="$2"
+  printf '%sdocs-%s-%s:%s\n' "${REGISTRY:+$REGISTRY/}" "$NAME" "$side" "$tag"
+}
+
 # The org that owns the Docs repository, i.e. the <org> in the com.<org>
 # plugin-list label keys; accepts https://, ssh:// and scp-like git URLs.
 docs_org() {

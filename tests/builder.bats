@@ -107,6 +107,13 @@ setup() {
   done
 }
 
+@test "image_ref names the image after NAME, under REGISTRY when there is one" {
+  REGISTRY='docker.io/someone' NAME='lti' run image_ref backend 'v1'
+  [ "$output" == 'docker.io/someone/docs-lti-backend:v1' ]
+  REGISTRY='' NAME='lti' run image_ref frontend 'v1'
+  [ "$output" == 'docs-lti-frontend:v1' ]
+}
+
 @test "docs_org extracts the org from https, ssh and scp-style URLs" {
   run docs_org 'https://github.com/workspacecommons/docs.git'
   [ "$output" == 'workspacecommons' ]
@@ -140,13 +147,21 @@ setup() {
   [ "$status" -eq 0 ]
 }
 
-@test "push refuses an unset or empty REGISTRY before any login" {
-  run env -u REGISTRY ./builder push
+# prepare_bake needs yq, so these two stand in for what it reads.
+@test "push refuses when neither REGISTRY nor builder.yaml names a registry" {
+  prepare_bake() { REGISTRY=''; LOCAL_PLUGINS=''; }
+  unset REGISTRY
+  run push
   [ "$status" -eq 1 ]
-  [[ "$output" == *'REGISTRY is empty'* ]]
-  run env REGISTRY='' ./builder push
-  [ "$status" -eq 1 ]
-  [[ "$output" == *'REGISTRY is empty'* ]]
+  [[ "$output" == *'no registry'* ]]
+}
+
+@test "push accepts a registry that only builder.yaml names" {
+  prepare_bake() { REGISTRY='docker.io/someone'; LOCAL_PLUGINS='../plugin'; }
+  unset REGISTRY
+  run push
+  [[ "$output" != *'no registry'* ]]
+  [[ "$output" == *'local plugin source'* ]]
 }
 
 @test "push refuses when only one of REGISTRY_USERNAME and REGISTRY_PASSWORD is set" {

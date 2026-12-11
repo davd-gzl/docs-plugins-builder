@@ -45,11 +45,11 @@ plan() {
   prepare_bake || return 1
   SOURCE_URL=$(resolve_source_url)
   export SOURCE_URL
-  backend_image="${REGISTRY:+$REGISTRY/}docs-backend:${TAG}"
-  frontend_image="${REGISTRY:+$REGISTRY/}docs-frontend:${TAG}"
+  backend_image=$(image_ref backend "$TAG")
+  frontend_image=$(image_ref frontend "$TAG")
   printf 'DOCS_SHA: %s\n' "$DOCS_SHA"
-  printf 'docs-backend image: %s\n' "$backend_image"
-  printf 'docs-frontend image: %s\n' "$frontend_image"
+  printf 'backend image: %s\n' "$backend_image"
+  printf 'frontend image: %s\n' "$frontend_image"
   printf 'DOCS_BACKEND_PLUGINS=%s\n' "$BACKEND_PLUGINS"
   printf 'DOCS_FRONTEND_PLUGINS=%s\n' "$FRONTEND_PLUGINS"
   if [[ "$(classify_docs_version "$DOCS_VERSION")" == sha ]]; then
@@ -88,8 +88,8 @@ build() {
   pack_plugins || return 1
   bake_auth_args
   docker buildx bake --load -f docker-bake.hcl "${BAKE_AUTH[@]}" default
-  backend_image="${REGISTRY:+$REGISTRY/}docs-backend:${TAG}"
-  frontend_image="${REGISTRY:+$REGISTRY/}docs-frontend:${TAG}"
+  backend_image=$(image_ref backend "$TAG")
+  frontend_image=$(image_ref frontend "$TAG")
   printf 'built %s and %s\n' "$backend_image" "$frontend_image"
 }
 
@@ -121,29 +121,31 @@ smoke() {
   load_env
   DOCS_SHA=$(resolve_docs_sha "$DOCS_REPOSITORY" "$DOCS_VERSION") || return 1
   tag=$(compute_tag "$DOCS_VERSION" "$DOCS_SHA" "$NAME" "$BACKEND_PLUGINS" "$FRONTEND_PLUGINS")
-  export DOCS_BACKEND_IMAGE="${REGISTRY:+$REGISTRY/}docs-backend:${tag}" DOCS_FRONTEND_IMAGE="${REGISTRY:+$REGISTRY/}docs-frontend:${tag}" THIRD_PARTY_APPS="${PLUGIN_APPS// /,}"
+  DOCS_BACKEND_IMAGE=$(image_ref backend "$tag")
+  DOCS_FRONTEND_IMAGE=$(image_ref frontend "$tag")
+  export DOCS_BACKEND_IMAGE DOCS_FRONTEND_IMAGE THIRD_PARTY_APPS="${PLUGIN_APPS// /,}"
   export SMOKE_BACKEND_PORT="${SMOKE_BACKEND_PORT:-8072}" SMOKE_FRONTEND_PORT="${SMOKE_FRONTEND_PORT:-3001}"
   trap 'docker compose -f docker/smoke-compose.yml down -v >/dev/null 2>&1 || true' EXIT
   docker compose -f docker/smoke-compose.yml up --exit-code-from checks
 }
 
-# REGISTRY gates the command as a pure environment check, so an empty registry
-# is refused before docker, git or yq is reached; when given, the password goes
-# to docker login on stdin, never on an argument list or into any file.
+# The registry comes from REGISTRY, else from builder.yaml, so an empty one can
+# only be refused once the file is read. The password goes to docker login on
+# stdin, never on an argument list or into any file.
 push() {
   local backend_image frontend_image
-  if [[ -z "${REGISTRY:-}" ]]; then
-    printf 'error: REGISTRY is empty; export REGISTRY=ghcr.io/<owner> to push\n' >&2
-    return 1
-  fi
   # Both variables log in; neither assumes `docker login` was already done by
   # hand (the token then never enters the environment); one alone is a mistake.
   if [[ -n "${REGISTRY_USERNAME:-}" && -z "${REGISTRY_PASSWORD:-}" ]] ||
     [[ -z "${REGISTRY_USERNAME:-}" && -n "${REGISTRY_PASSWORD:-}" ]]; then
-    printf 'error: set both REGISTRY_USERNAME and REGISTRY_PASSWORD, or neither to use the docker login already done for %s\n' "$REGISTRY" >&2
+    printf 'error: set both REGISTRY_USERNAME and REGISTRY_PASSWORD, or neither to use the docker login already done for the registry\n' >&2
     return 1
   fi
   prepare_bake || return 1
+  if [[ -z "$REGISTRY" ]]; then
+    printf 'error: no registry; set "registry" in %s or export REGISTRY=ghcr.io/<owner> to push\n' "$CONFIG_FILE" >&2
+    return 1
+  fi
   # A local plugin packs from an unversioned folder, so the image cannot be
   # reproduced later; refuse before login, which an unreleased but pinned
   # Docs SHA does not trigger.
@@ -151,8 +153,8 @@ push() {
     printf 'error: refusing to push a build containing local plugin source(s): %s\n' "$LOCAL_PLUGINS" >&2
     return 1
   fi
-  backend_image="${REGISTRY:+$REGISTRY/}docs-backend:${TAG}"
-  frontend_image="${REGISTRY:+$REGISTRY/}docs-frontend:${TAG}"
+  backend_image=$(image_ref backend "$TAG")
+  frontend_image=$(image_ref frontend "$TAG")
   if [[ -n "${REGISTRY_USERNAME:-}" ]]; then
     printf '%s\n' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" --username "$REGISTRY_USERNAME" --password-stdin ||
       { registry_login_hint "$REGISTRY" >&2; return 1; }

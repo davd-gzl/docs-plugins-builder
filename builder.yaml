@@ -31,4 +31,4 @@ plugins:
       ref: main
       subdirectory: frontend
 apps: [lti]                   # django app names, used by `smoke`
-registry:                     # e.g. ghcr.io/<lowercase-owner>; REGISTRY env wins
+registry: docker.io/sampaccoud  # or ghcr.io/<lowercase-owner>; REGISTRY env wins
