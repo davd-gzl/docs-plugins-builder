@@ -10,7 +10,7 @@ docs:
   # SHA (40 hex characters) is accepted and builds that unreleased commit.
   # This one is the head of the lti/v1 branch: it declares the build context
   # `plugins` that the sources below are handed to.
-  version: a4969df155543f4c201c474a7b607eff7c5e7f34
+  version: 76704c04576c45244eaa2d2cf304a4e2480972c9
 plugins:
   # Each plugin is one of three forms, mixed freely within the same list:
   #   - docs-plugin-lti==0.1.0                       published pin
