@@ -72,3 +72,64 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$output" = "write" ]
 }
+
+# The digests step runs here against a stub docker, not a live publish: one
+# image sits on a registry with a port, the other lists a mirror's digest first.
+@test "build.yml digests step names each pushed image with its digest, matching RepoDigests by name" {
+  local run_cmd
+  run_cmd=$(docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval \
+    '.jobs.build.steps[] | select(.name == "Read the pushed image digests") | .run' \
+    /workdir/.github/workflows/build.yml)
+  [ -n "$run_cmd" ]
+
+  local stub_bin="$BATS_TEST_TMPDIR/bin" runner="$BATS_TEST_TMPDIR/runner" out="$BATS_TEST_TMPDIR/out"
+  mkdir -p "$stub_bin" "$runner"
+  printf '%s\n' \
+    'pushing ghcr.io/workspacecommons/docs-lti-backend:4.2.0-lti-929ca8e5' \
+    'pushing registry.local:5000/workspacecommons/docs-lti-frontend:4.2.0-lti-929ca8e5' \
+    >"$runner/push.log"
+  cat >"$stub_bin/docker" <<'STUB'
+#!/usr/bin/env bash
+# stub: `docker image inspect` prints RepoDigests, a foreign one first.
+set -euo pipefail
+[[ "${1:-} ${2:-}" = 'image inspect' ]] || { printf 'unexpected docker call: %s\n' "$*" >&2; exit 1; }
+image=$5
+name=${image%:*}
+case "$name" in
+  *-backend)
+    printf 'mirror.example/%s@sha256:foreign\n' "$name"
+    printf '%s@sha256:backend-image-digest\n' "$name"
+    ;;
+  *-frontend)
+    printf '%s@sha256:frontend-image-digest\n' "$name"
+    ;;
+  *) printf 'no stub digest for %s\n' "$image" >&2; exit 1 ;;
+esac
+STUB
+  chmod +x "$stub_bin/docker"
+  : >"$out"
+
+  run env RUNNER_TEMP="$runner" GITHUB_OUTPUT="$out" PATH="$stub_bin:$PATH" bash -c "$run_cmd"
+  [ "$status" -eq 0 ]
+  run sed 's/^images=//' "$out"
+  [ "$output" = '[{"kind":"backend","name":"ghcr.io/workspacecommons/docs-lti-backend","digest":"sha256:backend-image-digest"},{"kind":"frontend","name":"registry.local:5000/workspacecommons/docs-lti-frontend","digest":"sha256:frontend-image-digest"}]' ]
+}
+
+@test "build.yml digests step refuses a push log without exactly two pushed images" {
+  local run_cmd
+  run_cmd=$(docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval \
+    '.jobs.build.steps[] | select(.name == "Read the pushed image digests") | .run' \
+    /workdir/.github/workflows/build.yml)
+  [ -n "$run_cmd" ]
+
+  local runner="$BATS_TEST_TMPDIR/runner" out="$BATS_TEST_TMPDIR/out2"
+  mkdir -p "$runner"
+  printf '%s\n' \
+    'pushing ghcr.io/workspacecommons/docs-lti-backend:4.2.0-lti-929ca8e5' \
+    >"$runner/push.log"
+  : >"$out"
+
+  run env RUNNER_TEMP="$runner" GITHUB_OUTPUT="$out" bash -c "$run_cmd"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'expected 2 pushed images, found 1'* ]]
+}

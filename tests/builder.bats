@@ -173,6 +173,29 @@ setup() {
   [[ "$output" == *'set both REGISTRY_USERNAME and REGISTRY_PASSWORD, or neither'* ]]
 }
 
+# build.yml's digests step reads these `pushing <ref>` lines; a stub docker
+# stands in, since the bats image has no docker socket.
+@test "push prints one 'pushing <ref>' line per image, the stdout build.yml's digests step parses" {
+  local stub_bin="$BATS_TEST_TMPDIR/bin" calls="$BATS_TEST_TMPDIR/docker-calls"
+  mkdir -p "$stub_bin"
+  cat >"$stub_bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$DOCKER_CALLS"
+exit 0
+STUB
+  chmod +x "$stub_bin/docker"
+  prepare_bake() { REGISTRY='ghcr.io/example'; NAME='lti'; TAG='v1'; LOCAL_PLUGINS=''; }
+  unset REGISTRY_USERNAME REGISTRY_PASSWORD
+  export DOCKER_CALLS="$calls" PATH="$stub_bin:$PATH"
+  run push
+  [ "$status" -eq 0 ]
+  refs=$(sed -n 's/^pushing //p' <<<"$output")
+  [[ "$refs" == 'ghcr.io/example/docs-lti-backend:v1
+ghcr.io/example/docs-lti-frontend:v1' ]]
+  [[ "$(cat "$calls")" == 'push ghcr.io/example/docs-lti-backend:v1
+push ghcr.io/example/docs-lti-frontend:v1' ]]
+}
+
 @test "resolve_source_url: GITHUB_REPOSITORY outranks SOURCE_URL, SOURCE_URL is used alone, both unset yields empty" {
   GITHUB_REPOSITORY='someorg/somefork' SOURCE_URL='https://example.com/ignored' run resolve_source_url
   [ "$output" == 'https://github.com/someorg/somefork' ]

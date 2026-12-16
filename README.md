@@ -226,6 +226,26 @@ local source.
    packages under `ghcr.io/<owner>`. Make each one public once by hand
    (package settings → change visibility); the `source` label links the
    package page back to your fork's repository.
+6. Attestations: on a public repository, `build.yml` then signs two records
+   per image and pushes them to GHCR beside it, a CycloneDX SBOM listing
+   every package in the image and a build provenance naming the commit and
+   workflow run that built it. Anyone can check an image against them:
+
+   ```bash
+   gh attestation verify oci://ghcr.io/<owner>/docs-<name>-backend:<tag> --owner <owner>
+   gh attestation verify oci://ghcr.io/<owner>/docs-<name>-backend:<tag> --owner <owner> \
+     --predicate-type https://cyclonedx.org/bom --format json \
+     --jq '.[0].verificationResult.statement.predicate' > backend.cdx.json
+   ```
+
+   The second command also writes the verified SBOM to `backend.cdx.json`; the
+   run keeps a copy too, as a workflow artifact. GitHub Free, Pro and Team
+   store attestations for public repositories only, so on a private one the
+   attest job is skipped and the images ship without them. The images are
+   pushed before they are attested: a failed attest job leaves them
+   published without records. A workflow calling `build.yml` through
+   `workflow_call` must grant `id-token: write` and `attestations: write`
+   beside `packages: write`.
 
 ## Upgrading Docs or a plugin
 
