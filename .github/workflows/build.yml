@@ -42,8 +42,8 @@ jobs:
       - name: Smoke-test the built images
         run: ./attest-smoke-builder smoke
 
-      # Attestations name an image by digest: the tag can move to another
-      # run's image before the attest job reads it.
+      # Attestations name an image by digest: a later run of the same inputs
+      # pushes its own image under the same tag.
       - name: Push the images
         id: push
         env:
@@ -54,9 +54,11 @@ jobs:
 
   attest:
     needs: build
-    # Below Enterprise Cloud, GitHub stores attestations for public
-    # repositories only, so a private one publishes without them.
-    if: ${{ !github.event.repository.private }}
+    # GitHub stores attestations for a private repository on Enterprise
+    # Cloud only, and a workflow cannot tell the plan, so a private one
+    # publishes without them. repository_visibility, unlike the event
+    # payload, is set on a scheduled run too.
+    if: ${{ github.repository_visibility == 'public' }}
     runs-on: ubuntu-latest
     # Kept out of the build job, which runs plugin and TEST_COMMAND code:
     # id-token lets a job sign attestations in this repository's name.
@@ -70,24 +72,33 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.build.outputs.images) }}
-    env:
-      IMAGE_NAME: ${{ matrix.name }}
-      IMAGE_DIGEST: ${{ matrix.digest }}
     steps:
       # Syft pulls the image and actions/attest pushes to the registry, both
       # with the credentials docker login stores.
       - name: Log in to the registry
         env:
+          IMAGE_NAME: ${{ matrix.name }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s\n' "$REGISTRY_PASSWORD" |
             docker login "${IMAGE_NAME%%/*}" --username "$GITHUB_ACTOR" --password-stdin
 
+      # First, so a failed scan or SBOM cannot stop it.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
+          push-to-registry: true
+          # The record lists the image on an organization's Linked Artifacts
+          # page; the pinned actionlint rejects its artifact-metadata scope.
+          create-storage-record: false
+
       - name: Generate the SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           # registry: reads the layers from GHCR, not through a docker pull.
-          image: registry:${{ env.IMAGE_NAME }}@${{ env.IMAGE_DIGEST }}
+          image: registry:${{ matrix.name }}@${{ matrix.digest }}
           format: cyclonedx-json
           output-file: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
           artifact-name: ${{ matrix.kind }}.cdx.json
@@ -98,25 +109,17 @@ jobs:
       - name: Attest the SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ${{ env.IMAGE_NAME }}
-          subject-digest: ${{ env.IMAGE_DIGEST }}
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
           sbom-path: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
-          push-to-registry: true
-          # The record lists the image on an organization's Linked Artifacts
-          # page; the pinned actionlint rejects its artifact-metadata scope.
-          create-storage-record: false
-
-      - name: Attest the build provenance
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-name: ${{ env.IMAGE_NAME }}
-          subject-digest: ${{ env.IMAGE_DIGEST }}
           push-to-registry: true
           create-storage-record: false
 
       - name: Verify both attestations
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ${{ matrix.name }}
+          IMAGE_DIGEST: ${{ matrix.digest }}
         run: |
           for predicate in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
             gh attestation verify "oci://$IMAGE_NAME@$IMAGE_DIGEST" --owner "$GITHUB_REPOSITORY_OWNER" \
