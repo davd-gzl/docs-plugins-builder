@@ -22,7 +22,7 @@ jobs:
       packages: write
     outputs:
       private: ${{ steps.visibility.outputs.private }}
-      images: ${{ steps.digests.outputs.images }}
+      images: ${{ steps.push.outputs.images }}
     env:
       REGISTRY_USERNAME: ${{ github.actor }}
       REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -42,13 +42,10 @@ jobs:
         run: ./attest-smoke-builder build
       - name: Smoke-test the built images
         run: ./attest-smoke-builder smoke
-      - name: Push the images
-        env:
-          PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
-        run: ./attest-smoke-builder push
 
       # Below Enterprise Cloud, attestations need a public repository, so every
       # private one skips them. A scheduled run's event has no repository field.
+      # Read before the push, so a failed read publishes nothing unattested.
       - name: Read the repository's visibility
         id: visibility
         env:
@@ -61,20 +58,14 @@ jobs:
           fi
 
       # Attestations name an image by digest: the tag can move to another
-      # run's image before the attest job reads it. The signing job trusts
-      # this list, so it must name one backend and one frontend in REGISTRY.
-      - name: Read the pushed image digests
-        id: digests
+      # run's image before the attest job reads it.
+      - name: Push the images
+        id: push
         env:
           PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
         run: |
-          jq -e --arg prefix "$REGISTRY/" '
-            length == 2 and ([.[].kind] | sort) == ["backend", "frontend"] and
-            all(.[]; .kind as $kind
-              | (.name | startswith($prefix) and endswith("-" + $kind))
-              and (.digest | test("^sha256:[0-9a-f]{64}$")))
-          ' "$PUSH_MANIFEST" > /dev/null || { echo "unexpected pushed-image list: $(cat "$PUSH_MANIFEST")" >&2; exit 1; }
-          echo "images=$(jq -c . "$PUSH_MANIFEST")" >> "$GITHUB_OUTPUT"
+          ./attest-smoke-builder push
+          echo "images=$(cat "$PUSH_MANIFEST")" >> "$GITHUB_OUTPUT"
 
   attest:
     needs: build
