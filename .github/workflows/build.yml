@@ -20,6 +20,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      images: ${{ steps.push.outputs.images }}
     env:
       REGISTRY_USERNAME: ${{ github.actor }}
       REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
@@ -39,5 +41,76 @@ jobs:
         run: ./builder build
       - name: Smoke-test the built images
         run: ./builder smoke
+
+      # Attestations name an image by digest: a later run of the same inputs
+      # pushes its own image under the same tag.
       - name: Push the images
-        run: ./builder push
+        id: push
+        env:
+          PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
+        run: |
+          ./builder push
+          echo "images=$(cat "$PUSH_MANIFEST")" >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: build
+    # GitHub stores attestations for a private repository on Enterprise
+    # Cloud only, and a workflow cannot tell the plan, so a private one
+    # publishes without them. repository_visibility, unlike the event
+    # payload, is set on a scheduled run too.
+    if: ${{ github.repository_visibility == 'public' }}
+    runs-on: ubuntu-latest
+    # Kept out of the build job, which runs plugin and TEST_COMMAND code:
+    # id-token lets a job sign attestations in this repository's name.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      # One image failing to attest must not cancel the other's.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.images) }}
+    steps:
+      # Syft pulls the image and actions/attest pushes to the registry, both
+      # with the credentials docker login stores.
+      - name: Log in to the registry
+        env:
+          IMAGE_NAME: ${{ matrix.name }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$REGISTRY_PASSWORD" |
+            docker login "${IMAGE_NAME%%/*}" --username "$GITHUB_ACTOR" --password-stdin
+
+      # First, so a failed scan or SBOM cannot stop it.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
+          push-to-registry: true
+          # The record lists the image on an organization's Linked Artifacts
+          # page; the pinned actionlint rejects its artifact-metadata scope.
+          create-storage-record: false
+
+      - name: Generate the SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          # registry: reads the layers from GHCR, not through a docker pull.
+          image: registry:${{ matrix.name }}@${{ matrix.digest }}
+          format: cyclonedx-json
+          output-file: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
+          artifact-name: ${{ matrix.kind }}.cdx.json
+          # On a tag push it would upload to the tag's release, which this
+          # job's contents: read refuses.
+          upload-release-assets: false
+
+      - name: Attest the SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.digest }}
+          sbom-path: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
+          push-to-registry: true
+          create-storage-record: false

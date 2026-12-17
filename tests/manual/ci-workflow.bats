@@ -72,3 +72,16 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$output" = "write" ]
 }
+
+# A later run of the same inputs pushes its own image under the same tag;
+# only the digest names what was pushed.
+@test "build.yml scans and attests each image by its digest, never its tag" {
+  run docker run --rm -v "$PWD:/workdir" "$YQ_IMAGE" eval \
+    '.jobs.attest.steps[] | select(.uses | test("^(anchore/sbom-action|actions/attest)@")) | .with.image // .with."subject-digest"' \
+    /workdir/.github/workflows/build.yml
+  [ "$status" -eq 0 ]
+  # Provenance first, then the scan and its SBOM.
+  [ "$output" = '${{ matrix.digest }}
+registry:${{ matrix.name }}@${{ matrix.digest }}
+${{ matrix.digest }}' ]
+}

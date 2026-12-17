@@ -155,13 +155,16 @@ usage). Every subcommand that acts needs a Docker installation;
   a build containing a local plugin source, naming the offending `path`s: a
   folder's content cannot be reproduced later. That refusal is separate from
   the unreleased-Docs-SHA state, which only labels the images
-  `unreleased=true` and never blocks a push.
+  `unreleased=true` and never blocks a push. With `PUSH_MANIFEST` naming a
+  file, it also writes each image's name and pushed digest there as JSON,
+  which `build.yml` attests.
 
 ## Image names and tags
 
 Images are named `<REGISTRY>/docs-<name>-backend` and
 `<REGISTRY>/docs-<name>-frontend` (no prefix when `REGISTRY` is empty), so each
-image set owns exactly two registry repositories. The tag is computed from exact content and never moves:
+image set owns exactly two registry repositories. The tag is computed from
+the build inputs, so a rebuild of the same inputs pushes under the same tag:
 
 - `<hash>` = first 8 hex characters of `sha256(DOCS_SHA + BACKEND_PLUGINS +
   FRONTEND_PLUGINS)`, each list entry contributing its resolved form: a
@@ -221,11 +224,25 @@ local source.
    and chains `test` (a no-op until a fork sets `TEST_COMMAND`) → `build` →
    `smoke` → `push`. Every push and pull request also runs `ci.yml`:
    shellcheck on `builder` and the bats suite, both from pinned Docker images.
+   A workflow calling `build.yml` through `workflow_call` grants it
+   `contents: read`, `packages: write`, `id-token: write` and
+   `attestations: write`; without them GitHub refuses the run, on a private
+   repository too.
 5. GHCR: the first push creates the `docs-<name>-backend` and
    `docs-<name>-frontend`
    packages under `ghcr.io/<owner>`. Make each one public once by hand
    (package settings → change visibility); the `source` label links the
    package page back to your fork's repository.
+6. Attestations: on a public repository, `build.yml` also signs a CycloneDX
+   SBOM (the packages Syft finds in each image) and a build provenance (the
+   commit and run that built it), and stores both on GitHub and in GHCR
+   beside the image.
+   Check an image with
+   `gh attestation verify oci://ghcr.io/<owner>/docs-<name>-backend:<tag> --owner <owner>`;
+   add `--predicate-type https://cyclonedx.org/bom` for the SBOM, which the
+   run also keeps as an artifact. A private repository publishes without
+   them. Images are pushed before they are signed: a failed `attest` job
+   leaves them published, missing some or all of their records.
 
 ## Upgrading Docs or a plugin
 
