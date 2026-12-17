@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Throwaway stand-in for ./builder: two small images named like its own, so
+# build.yml's attest job runs without the private Docs repository.
+set -euo pipefail
+
+NAME=attest-smoke
+TAG=${GITHUB_SHA:-local}
+TAG=${TAG:0:12}
+
+image_ref() { printf '%s/docs-%s-%s:%s' "$REGISTRY" "$NAME" "$1" "$TAG"; }
+
+case "${1:-}" in
+  test | smoke)
+    printf 'attest-smoke: %s skipped\n' "$1"
+    ;;
+  build)
+    docker build -t "$(image_ref backend)" - <<'EOF'
+FROM python:3.14.8-alpine
+RUN pip install --no-cache-dir requests==2.32.3
+EOF
+    docker build -t "$(image_ref frontend)" - <<'EOF'
+FROM nginx:1.27-alpine
+EOF
+    ;;
+  push)
+    printf '%s\n' "$REGISTRY_PASSWORD" |
+      docker login "${REGISTRY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
+    for kind in backend frontend; do
+      printf 'pushing %s\n' "$(image_ref "$kind")"
+      docker push "$(image_ref "$kind")"
+    done
+    ;;
+  *)
+    printf 'Usage: %s {test | build | smoke | push}\n' "$0" >&2
+    exit 1
+    ;;
+esac
