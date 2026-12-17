@@ -129,11 +129,34 @@ smoke() {
   docker compose -f docker/smoke-compose.yml up --exit-code-from checks
 }
 
+# Pushes image $1. With PUSH_MANIFEST set, it also sets the caller's
+# pushed_digest to the digest docker push reports for its tag, the one the
+# registry now serves, and fails without one.
+push_image() {
+  local image=$1 tag=${1##*:} log
+  if [[ -z "${PUSH_MANIFEST:-}" ]]; then
+    docker push "$image" || { registry_login_hint "$REGISTRY" >&2; return 1; }
+    return
+  fi
+  log=$(mktemp) || return 1
+  if ! docker push "$image" | tee "$log"; then
+    rm -f "$log"
+    registry_login_hint "$REGISTRY" >&2
+    return 1
+  fi
+  pushed_digest=$(sed -n "s/^${tag//./\\.}: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9]*\$/\1/p" "$log")
+  rm -f "$log"
+  if [[ ! $pushed_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    printf 'error: docker push reported no single digest for %s\n' "$image" >&2
+    return 1
+  fi
+}
+
 # The registry comes from REGISTRY, else from builder.yaml, so an empty one can
 # only be refused once the file is read. The password goes to docker login on
 # stdin, never on an argument list or into any file.
 push() {
-  local backend_image frontend_image
+  local backend_image frontend_image backend_digest frontend_digest pushed_digest=''
   # Both variables log in; neither assumes `docker login` was already done by
   # hand (the token then never enters the environment); one alone is a mistake.
   if [[ -n "${REGISTRY_USERNAME:-}" && -z "${REGISTRY_PASSWORD:-}" ]] ||
@@ -162,9 +185,16 @@ push() {
     printf 'no REGISTRY_USERNAME/REGISTRY_PASSWORD: using the docker login already done for %s\n' "$REGISTRY"
   fi
   printf 'pushing %s\n' "$backend_image"
-  docker push "$backend_image" || { registry_login_hint "$REGISTRY" >&2; return 1; }
+  push_image "$backend_image" || return 1
+  backend_digest=$pushed_digest
   printf 'pushing %s\n' "$frontend_image"
-  docker push "$frontend_image" || { registry_login_hint "$REGISTRY" >&2; return 1; }
+  push_image "$frontend_image" || return 1
+  frontend_digest=$pushed_digest
+  # build.yml attests these digests.
+  if [[ -n "${PUSH_MANIFEST:-}" ]]; then
+    printf '[{"kind":"backend","name":"%s","digest":"%s"},{"kind":"frontend","name":"%s","digest":"%s"}]\n' \
+      "${backend_image%:*}" "$backend_digest" "${frontend_image%:*}" "$frontend_digest" >"$PUSH_MANIFEST"
+  fi
   printf '\nHelm values for the pushed images:\n'
   printf 'images:\n'
   printf '  backend:\n'

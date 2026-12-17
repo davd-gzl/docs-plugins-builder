@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
 # Runs from the pinned bats image, which has no docker socket and no
-# network, so it can only reach the pure helpers and the refusals that
-# exit before any docker/git/yq call; that boundary is all this file tests.
+# network, so it reaches the pure helpers, the refusals that exit before
+# any docker/git/yq call, and push against a stub docker.
 
 setup() {
   cd "$(dirname "$BATS_TEST_DIRNAME")" || exit
@@ -171,6 +171,70 @@ setup() {
   run env -u REGISTRY_USERNAME REGISTRY='ghcr.io/example' REGISTRY_PASSWORD='secret' ./builder push
   [ "$status" -eq 1 ]
   [[ "$output" == *'set both REGISTRY_USERNAME and REGISTRY_PASSWORD, or neither'* ]]
+}
+
+# The push tests below run against a stub docker, whose `docker push`
+# prints its digest line as the real one does.
+stub_push() {
+  prepare_bake() { REGISTRY='registry.local:5000/example'; NAME='lti'; TAG='4.2.0-lti'; LOCAL_PLUGINS=''; }
+  unset REGISTRY_USERNAME REGISTRY_PASSWORD
+  export PUSH_MANIFEST="$BATS_TEST_TMPDIR/pushed.json"
+  BACKEND_DIGEST="sha256:$(printf 'b%.0s' {1..64})"
+  FRONTEND_DIGEST="sha256:$(printf 'f%.0s' {1..64})"
+  docker() {
+    printf 'The push refers to repository [%s]\n' "${2%:*}"
+    case "$2" in
+      *-backend:*) printf '4.2.0-lti: digest: %s size: 856\n' "$BACKEND_DIGEST" ;;
+      *-frontend:*) printf '4.2.0-lti: digest: %s size: 856\n' "$FRONTEND_DIGEST" ;;
+    esac
+  }
+}
+
+@test "push writes each image's kind, name and pushed digest to PUSH_MANIFEST" {
+  stub_push
+  run push
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PUSH_MANIFEST")" = "[{\"kind\":\"backend\",\"name\":\"registry.local:5000/example/docs-lti-backend\",\"digest\":\"$BACKEND_DIGEST\"},{\"kind\":\"frontend\",\"name\":\"registry.local:5000/example/docs-lti-frontend\",\"digest\":\"$FRONTEND_DIGEST\"}]" ]
+}
+
+@test "push fails and writes no PUSH_MANIFEST when docker push reports no digest" {
+  stub_push
+  FRONTEND_DIGEST='sha256:short'
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'docker push reported no single digest for registry.local:5000/example/docs-lti-frontend:4.2.0-lti'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
+}
+
+@test "push fails before docker push when PUSH_MANIFEST is set and no temp file can be made" {
+  stub_push
+  export TMPDIR="$BATS_TEST_TMPDIR/missing"
+  docker() { printf 'docker called\n'; }
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" != *'docker called'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
+}
+
+# Without PUSH_MANIFEST, docker push writes to the terminal and needs no
+# temporary file, as before the digest was recorded.
+@test "push without PUSH_MANIFEST succeeds whatever docker push prints, with no temp dir" {
+  stub_push
+  unset PUSH_MANIFEST
+  export TMPDIR="$BATS_TEST_TMPDIR/missing"
+  docker() { printf 'pushed\n'; }
+  run push
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Helm values for the pushed images'* ]]
+}
+
+@test "push fails and writes no PUSH_MANIFEST when the second docker push fails" {
+  stub_push
+  docker() { [[ "$2" != *-frontend:* ]] && printf '4.2.0-lti: digest: %s size: 856\n' "$BACKEND_DIGEST"; }
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'could not log in or push to registry.local:5000/example'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
 }
 
 @test "resolve_source_url: GITHUB_REPOSITORY outranks SOURCE_URL, SOURCE_URL is used alone, both unset yields empty" {
