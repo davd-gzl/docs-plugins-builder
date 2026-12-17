@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Throwaway stand-in for ./builder: builds two small images named as it names
+# them, then pushes with its own push(), so build.yml's attest job runs
+# without the private Docs repository.
+set -euo pipefail
+# shellcheck disable=SC1091
+source ./builder
+
+# Answers for builder.yaml, whose Docs commit this run cannot fetch.
+prepare_bake() {
+  NAME=attest-smoke
+  TAG=${GITHUB_SHA:-localtest}
+  TAG=${TAG:0:12}
+  LOCAL_PLUGINS=''
+}
+
+case "${1:-}" in
+  test | smoke)
+    printf 'attest-smoke: %s skipped\n' "$1"
+    ;;
+  build)
+    prepare_bake
+    # As docker-bake.hcl does: GHCR lets GITHUB_TOKEN write a package linked this way.
+    label="org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-local/attest-smoke}"
+    docker build --label "$label" -t "$(image_ref backend "$TAG")" - <<'EOF'
+FROM python:3.14.8-alpine
+RUN pip install --no-cache-dir requests==2.32.3
+EOF
+    docker build --label "$label" -t "$(image_ref frontend "$TAG")" - <<'EOF'
+FROM nginx:1.27-alpine
+EOF
+    ;;
+  push)
+    push
+    ;;
+  *)
+    printf 'Usage: %s {test | build | smoke | push}\n' "$0" >&2
+    exit 1
+    ;;
+esac

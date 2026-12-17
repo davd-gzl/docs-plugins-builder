@@ -37,15 +37,15 @@ jobs:
       # A no-op until a fork sets TEST_COMMAND; then it bakes backend-test
       # and runs the command inside that development image.
       - name: Run the plugin test command
-        run: ./builder test
+        run: ./attest-smoke-builder test
       - name: Build both images
-        run: ./builder build
+        run: ./attest-smoke-builder build
       - name: Smoke-test the built images
-        run: ./builder smoke
+        run: ./attest-smoke-builder smoke
       - name: Push the images
-        run: |
-          set -o pipefail
-          ./builder push | tee "$RUNNER_TEMP/push.log"
+        env:
+          PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
+        run: ./attest-smoke-builder push
 
       # Below Enterprise Cloud, attestations need a public repository, so every
       # private one skips them. A scheduled run's event has no repository field.
@@ -61,26 +61,20 @@ jobs:
           fi
 
       # Attestations name an image by digest: the tag can move to another
-      # run's image before the attest job reads it.
+      # run's image before the attest job reads it. The signing job trusts
+      # this list, so it must name one backend and one frontend in REGISTRY.
       - name: Read the pushed image digests
         id: digests
+        env:
+          PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
         run: |
-          mapfile -t pushed < <(sed -n 's/^pushing //p' "$RUNNER_TEMP/push.log")
-          if [[ ${#pushed[@]} -ne 2 ]]; then
-            echo "expected 2 pushed images, found ${#pushed[@]}" >&2
-            exit 1
-          fi
-          images=()
-          for image in "${pushed[@]}"; do
-            name=${image%:*}
-            digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")
-            # Anchored at the line start: a mirror whose path ends with the
-            # image name must not supply the digest.
-            ref=$(grep -m1 "^${name//./\\.}@" <<< "$digests")
-            images+=("$(jq -nc --arg kind "${name##*-}" --arg name "$name" --arg digest "${ref#*@}" \
-              '{kind: $kind, name: $name, digest: $digest}')")
-          done
-          echo "images=$(jq -sc . <<< "${images[*]}")" >> "$GITHUB_OUTPUT"
+          jq -e --arg prefix "$REGISTRY/" '
+            length == 2 and ([.[].kind] | sort) == ["backend", "frontend"] and
+            all(.[]; .kind as $kind
+              | (.name | startswith($prefix) and endswith("-" + $kind))
+              and (.digest | test("^sha256:[0-9a-f]{64}$")))
+          ' "$PUSH_MANIFEST" > /dev/null || { echo "unexpected pushed-image list: $(cat "$PUSH_MANIFEST")" >&2; exit 1; }
+          echo "images=$(jq -c . "$PUSH_MANIFEST")" >> "$GITHUB_OUTPUT"
 
   attest:
     needs: build
@@ -145,6 +139,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh attestation verify "oci://$IMAGE_NAME@$IMAGE_DIGEST" --owner "$GITHUB_REPOSITORY_OWNER"
-          gh attestation verify "oci://$IMAGE_NAME@$IMAGE_DIGEST" --owner "$GITHUB_REPOSITORY_OWNER" \
-            --predicate-type https://cyclonedx.org/bom
+          for predicate in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+            gh attestation verify "oci://$IMAGE_NAME@$IMAGE_DIGEST" --owner "$GITHUB_REPOSITORY_OWNER" \
+              --predicate-type "$predicate"
+          done

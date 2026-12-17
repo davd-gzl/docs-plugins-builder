@@ -173,27 +173,46 @@ setup() {
   [[ "$output" == *'set both REGISTRY_USERNAME and REGISTRY_PASSWORD, or neither'* ]]
 }
 
-# build.yml's digests step reads these `pushing <ref>` lines; a stub docker
-# stands in, since the bats image has no docker socket.
-@test "push prints one 'pushing <ref>' line per image, the stdout build.yml's digests step parses" {
-  local stub_bin="$BATS_TEST_TMPDIR/bin" calls="$BATS_TEST_TMPDIR/docker-calls"
-  mkdir -p "$stub_bin"
-  cat >"$stub_bin/docker" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$DOCKER_CALLS"
-exit 0
-STUB
-  chmod +x "$stub_bin/docker"
-  prepare_bake() { REGISTRY='ghcr.io/example'; NAME='lti'; TAG='v1'; LOCAL_PLUGINS=''; }
+# A stub docker stands in for these, since the bats image has no docker
+# socket: `docker push` prints its digest line, as the real one does.
+stub_push() {
+  prepare_bake() { REGISTRY='registry.local:5000/example'; NAME='lti'; TAG='4.2.0-lti'; LOCAL_PLUGINS=''; }
   unset REGISTRY_USERNAME REGISTRY_PASSWORD
-  export DOCKER_CALLS="$calls" PATH="$stub_bin:$PATH"
+  export PUSH_MANIFEST="$BATS_TEST_TMPDIR/pushed.json"
+  BACKEND_DIGEST="sha256:$(printf 'b%.0s' {1..64})"
+  FRONTEND_DIGEST="sha256:$(printf 'f%.0s' {1..64})"
+  docker() {
+    printf 'The push refers to repository [%s]\n' "${2%:*}"
+    case "$2" in
+      *-backend:*) printf '4.2.0-lti: digest: %s size: 856\n' "$BACKEND_DIGEST" ;;
+      *-frontend:*) printf '4.2.0-lti: digest: %s size: 856\n' "$FRONTEND_DIGEST" ;;
+    esac
+  }
+}
+
+@test "push writes each image's kind, name and pushed digest to PUSH_MANIFEST" {
+  stub_push
   run push
   [ "$status" -eq 0 ]
-  refs=$(sed -n 's/^pushing //p' <<<"$output")
-  [[ "$refs" == 'ghcr.io/example/docs-lti-backend:v1
-ghcr.io/example/docs-lti-frontend:v1' ]]
-  [[ "$(cat "$calls")" == 'push ghcr.io/example/docs-lti-backend:v1
-push ghcr.io/example/docs-lti-frontend:v1' ]]
+  [ "$(cat "$PUSH_MANIFEST")" = "[{\"kind\":\"backend\",\"name\":\"registry.local:5000/example/docs-lti-backend\",\"digest\":\"$BACKEND_DIGEST\"},{\"kind\":\"frontend\",\"name\":\"registry.local:5000/example/docs-lti-frontend\",\"digest\":\"$FRONTEND_DIGEST\"}]" ]
+}
+
+@test "push fails and writes no PUSH_MANIFEST when docker push reports no digest" {
+  stub_push
+  FRONTEND_DIGEST='sha256:short'
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'docker push reported no single digest for registry.local:5000/example/docs-lti-frontend:4.2.0-lti'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
+}
+
+@test "push fails and writes no PUSH_MANIFEST when the second docker push fails" {
+  stub_push
+  docker() { [[ "$2" != *-frontend:* ]] && printf '4.2.0-lti: digest: %s size: 856\n' "$BACKEND_DIGEST"; }
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'could not log in or push to registry.local:5000/example'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
 }
 
 @test "resolve_source_url: GITHUB_REPOSITORY outranks SOURCE_URL, SOURCE_URL is used alone, both unset yields empty" {
