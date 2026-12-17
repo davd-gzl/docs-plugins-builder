@@ -114,7 +114,8 @@ jobs:
         with:
           # registry: reads the layers from GHCR, not through a docker pull.
           image: registry:${{ env.IMAGE_NAME }}@${{ env.IMAGE_DIGEST }}
-          format: cyclonedx-json
+          # Syft writes 1.7 by default; 1.6 is the version CRA tooling validates.
+          format: cyclonedx-json@1.6
           output-file: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
           artifact-name: ${{ matrix.kind }}.cdx.json
           # On a tag push it would upload to the tag's release, which this
