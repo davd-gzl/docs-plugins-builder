@@ -21,7 +21,6 @@ jobs:
       contents: read
       packages: write
     outputs:
-      private: ${{ steps.visibility.outputs.private }}
       images: ${{ steps.push.outputs.images }}
     env:
       REGISTRY_USERNAME: ${{ github.actor }}
@@ -43,20 +42,6 @@ jobs:
       - name: Smoke-test the built images
         run: ./attest-smoke-builder smoke
 
-      # Below Enterprise Cloud, attestations need a public repository, so every
-      # private one skips them. A scheduled run's event has no repository field.
-      # Read before the push, so a failed read publishes nothing unattested.
-      - name: Read the repository's visibility
-        id: visibility
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
-          echo "private=$private" >> "$GITHUB_OUTPUT"
-          if [[ "$private" == true ]]; then
-            echo "::notice::Private repository: the images are pushed without SBOM or provenance attestations."
-          fi
-
       # Attestations name an image by digest: the tag can move to another
       # run's image before the attest job reads it.
       - name: Push the images
@@ -69,7 +54,9 @@ jobs:
 
   attest:
     needs: build
-    if: needs.build.outputs.private == 'false'
+    # Below Enterprise Cloud, GitHub stores attestations for public
+    # repositories only, so a private one publishes without them.
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     # Kept out of the build job, which runs plugin and TEST_COMMAND code:
     # id-token lets a job sign attestations in this repository's name.
@@ -79,6 +66,8 @@ jobs:
       id-token: write
       attestations: write
     strategy:
+      # One image failing to attest must not cancel the other's.
+      fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.build.outputs.images) }}
     env:
@@ -99,8 +88,7 @@ jobs:
         with:
           # registry: reads the layers from GHCR, not through a docker pull.
           image: registry:${{ env.IMAGE_NAME }}@${{ env.IMAGE_DIGEST }}
-          # Syft writes 1.7 by default; 1.6 is the version CRA tooling validates.
-          format: cyclonedx-json@1.6
+          format: cyclonedx-json
           output-file: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
           artifact-name: ${{ matrix.kind }}.cdx.json
           # On a tag push it would upload to the tag's release, which this
