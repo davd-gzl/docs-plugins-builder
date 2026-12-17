@@ -8,17 +8,19 @@ TAG=${GITHUB_SHA:-local}
 TAG=${TAG:0:12}
 
 image_ref() { printf '%s/docs-%s-%s:%s' "$REGISTRY" "$NAME" "$1" "$TAG"; }
+# As docker-bake.hcl does: GHCR lets GITHUB_TOKEN write a package linked this way.
+SOURCE_LABEL="org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY:-local/attest-smoke}"
 
 case "${1:-}" in
   test | smoke)
     printf 'attest-smoke: %s skipped\n' "$1"
     ;;
   build)
-    docker build -t "$(image_ref backend)" - <<'EOF'
+    docker build --label "$SOURCE_LABEL" -t "$(image_ref backend)" - <<'EOF'
 FROM python:3.14.8-alpine
 RUN pip install --no-cache-dir requests==2.32.3
 EOF
-    docker build -t "$(image_ref frontend)" - <<'EOF'
+    docker build --label "$SOURCE_LABEL" -t "$(image_ref frontend)" - <<'EOF'
 FROM nginx:1.27-alpine
 EOF
     ;;
