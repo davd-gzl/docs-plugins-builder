@@ -47,17 +47,21 @@ jobs:
       - name: Push the images
         id: push
         env:
-          PUSH_MANIFEST: ${{ runner.temp }}/pushed.json
+          # Only the attest job reads the digests, and it runs on a public
+          # repository alone.
+          PUSH_MANIFEST: ${{ github.repository_visibility == 'public' && format('{0}/pushed.json', runner.temp) || '' }}
         run: |
           ./builder push
-          echo "images=$(cat "$PUSH_MANIFEST")" >> "$GITHUB_OUTPUT"
+          if [[ -n "$PUSH_MANIFEST" ]]; then
+            images=$(cat "$PUSH_MANIFEST")
+            printf 'images=%s\n' "$images" >> "$GITHUB_OUTPUT"
+          fi
 
   attest:
     needs: build
     # GitHub stores attestations for a private repository on Enterprise
     # Cloud only, and a workflow cannot tell the plan, so a private one
-    # publishes without them. repository_visibility, unlike the event
-    # payload, is set on a scheduled run too.
+    # publishes without them.
     if: ${{ github.repository_visibility == 'public' }}
     runs-on: ubuntu-latest
     # Kept out of the build job, which runs plugin and TEST_COMMAND code:
@@ -73,15 +77,29 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.build.outputs.images) }}
     steps:
-      # Syft pulls the image and actions/attest pushes to the registry, both
-      # with the credentials docker login stores.
+      # The build job runs plugin and TEST_COMMAND code, so this job signs
+      # only a docs image of this owner on ghcr.io, named by its digest.
+      - name: Check the image to attest
+        env:
+          IMAGE_KIND: ${{ matrix.kind }}
+          IMAGE_NAME: ${{ matrix.name }}
+          IMAGE_DIGEST: ${{ matrix.digest }}
+        run: |
+          [[ $IMAGE_KIND =~ ^(backend|frontend)$ ]] ||
+            { printf 'error: unexpected image kind %s\n' "$IMAGE_KIND" >&2; exit 1; }
+          [[ $IMAGE_NAME =~ ^ghcr\.io/${GITHUB_REPOSITORY_OWNER@L}/docs-[a-z0-9-]+-${IMAGE_KIND}$ ]] ||
+            { printf 'error: %s is not a %s image of this owner\n' "$IMAGE_NAME" "$IMAGE_KIND" >&2; exit 1; }
+          [[ $IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] ||
+            { printf 'error: %s is not an image digest\n' "$IMAGE_DIGEST" >&2; exit 1; }
+
+      # actions/attest pushes to the registry with the credentials docker
+      # login stores.
       - name: Log in to the registry
         env:
-          IMAGE_NAME: ${{ matrix.name }}
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           printf '%s\n' "$REGISTRY_PASSWORD" |
-            docker login "${IMAGE_NAME%%/*}" --username "$GITHUB_ACTOR" --password-stdin
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       # First, so a failed scan or SBOM cannot stop it.
       - name: Attest the build provenance
@@ -94,17 +112,20 @@ jobs:
           # page; the pinned actionlint rejects its artifact-metadata scope.
           create-storage-record: false
 
+      # Syft, pinned by digest, gets the registry login but not the signing
+      # token; registry: reads the layers from GHCR, not through a pull.
       - name: Generate the SBOM
-        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
-        with:
-          # registry: reads the layers from GHCR, not through a docker pull.
-          image: registry:${{ matrix.name }}@${{ matrix.digest }}
-          format: cyclonedx-json
-          output-file: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
-          artifact-name: ${{ matrix.kind }}.cdx.json
-          # On a tag push it would upload to the tag's release, which this
-          # job's contents: read refuses.
-          upload-release-assets: false
+        env:
+          SYFT_REGISTRY_AUTH_AUTHORITY: ghcr.io
+          SYFT_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          SYFT_REGISTRY_AUTH_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ matrix.name }}@${{ matrix.digest }}
+          SBOM: ${{ runner.temp }}/${{ matrix.kind }}.cdx.json
+        run: |
+          docker run --rm \
+            -e SYFT_REGISTRY_AUTH_AUTHORITY -e SYFT_REGISTRY_AUTH_USERNAME -e SYFT_REGISTRY_AUTH_PASSWORD \
+            anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a \
+            scan "registry:$IMAGE" -o cyclonedx-json >"$SBOM"
 
       - name: Attest the SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

@@ -206,6 +206,15 @@ stub_push() {
   [ ! -e "$PUSH_MANIFEST" ]
 }
 
+@test "push fails and writes no PUSH_MANIFEST when docker push reports two digests for one tag" {
+  stub_push
+  FRONTEND_DIGEST+=" size: 856"$'\n'"4.2.0-lti: digest: $BACKEND_DIGEST"
+  run push
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'docker push reported no single digest for registry.local:5000/example/docs-lti-frontend:4.2.0-lti'* ]]
+  [ ! -e "$PUSH_MANIFEST" ]
+}
+
 @test "push fails before docker push when PUSH_MANIFEST is set and no temp file can be made" {
   stub_push
   export TMPDIR="$BATS_TEST_TMPDIR/missing"
@@ -226,6 +235,29 @@ stub_push() {
   run push
   [ "$status" -eq 0 ]
   [[ "$output" == *'Helm values for the pushed images'* ]]
+}
+
+# Under `if`, set -e is off, so only push's own return stops it.
+@test "push returns 1 and prints no Helm values when PUSH_MANIFEST cannot be written, even under if" {
+  stub_push
+  export PUSH_MANIFEST="$BATS_TEST_TMPDIR/missing/pushed.json"
+  push_in_if() { if push; then echo 'push returned 0'; else echo "push returned $?"; fi; }
+  run push_in_if
+  [[ "$output" == *'push returned 1'* ]]
+  [[ "$output" != *'Helm values for the pushed images'* ]]
+}
+
+@test "push refuses a PUSH_MANIFEST in a missing folder, or naming a folder, before any docker push" {
+  local target
+  stub_push
+  docker() { printf 'docker called\n'; }
+  for target in "$BATS_TEST_TMPDIR/missing/pushed.json" "$BATS_TEST_TMPDIR"; do
+    export PUSH_MANIFEST="$target"
+    run push
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot write PUSH_MANIFEST $target"* ]]
+    [[ "$output" != *'docker called'* ]]
+  done
 }
 
 @test "push fails and writes no PUSH_MANIFEST when the second docker push fails" {

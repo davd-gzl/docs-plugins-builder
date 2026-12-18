@@ -227,7 +227,9 @@ local source.
    A workflow calling `build.yml` through `workflow_call` grants it
    `contents: read`, `packages: write`, `id-token: write` and
    `attestations: write`; without them GitHub refuses the run, on a private
-   repository too.
+   repository too. The run uses the calling repository's own `builder`: on a
+   public repository, one too old to know `PUSH_MANIFEST` pushes the images,
+   then fails the run before they are signed.
 5. GHCR: the first push creates the `docs-<name>-backend` and
    `docs-<name>-frontend`
    packages under `ghcr.io/<owner>`. Make each one public once by hand
@@ -236,13 +238,20 @@ local source.
 6. Attestations: on a public repository, `build.yml` also signs a CycloneDX
    SBOM (the packages Syft finds in each image) and a build provenance (the
    commit and run that built it), and stores both on GitHub and in GHCR
-   beside the image.
-   Check an image with
-   `gh attestation verify oci://ghcr.io/<owner>/docs-<name>-backend:<tag> --owner <owner>`;
-   add `--predicate-type https://cyclonedx.org/bom` for the SBOM, which the
-   run also keeps as an artifact. A private repository publishes without
-   them. Images are pushed before they are signed: a failed `attest` job
-   leaves them published, missing some or all of their records.
+   beside the image. The copy on GitHub is public with the repository, even
+   while the GHCR package is private. The frontend image holds only compiled
+   files, so its SBOM lists the packages of its nginx base and none of the npm
+   packages or frontend plugins built into it.
+   Check the digest you deploy, since a rebuild of the same inputs moves the
+   tag:
+   `gh attestation verify oci://ghcr.io/<owner>/docs-<name>-backend@sha256:<digest> --repo <owner>/<repo>`;
+   add `--predicate-type https://cyclonedx.org/bom` for the SBOM. Where
+   your repository calls another repository's `build.yml`, also add
+   `--signer-workflow <its-owner>/<its-repo>/.github/workflows/build.yml`.
+   A private repository publishes without them. Images are pushed before
+   they are signed: a failed `attest` job leaves them published, missing
+   some or all of their records, and a frontend push that fails leaves the
+   backend image published without any.
 
 ## Upgrading Docs or a plugin
 

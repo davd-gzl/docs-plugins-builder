@@ -156,7 +156,7 @@ push_image() {
 # only be refused once the file is read. The password goes to docker login on
 # stdin, never on an argument list or into any file.
 push() {
-  local backend_image frontend_image backend_digest frontend_digest pushed_digest=''
+  local backend_image frontend_image backend_digest frontend_digest pushed_digest='' manifest_target
   # Both variables log in; neither assumes `docker login` was already done by
   # hand (the token then never enters the environment); one alone is a mistake.
   if [[ -n "${REGISTRY_USERNAME:-}" && -z "${REGISTRY_PASSWORD:-}" ]] ||
@@ -176,6 +176,16 @@ push() {
     printf 'error: refusing to push a build containing local plugin source(s): %s\n' "$LOCAL_PLUGINS" >&2
     return 1
   fi
+  # The manifest is written after both pushes; refuse a path that cannot take
+  # it before anything is published.
+  if [[ -n "${PUSH_MANIFEST:-}" ]]; then
+    manifest_target=$PUSH_MANIFEST
+    [[ -e "$manifest_target" ]] || manifest_target=$(dirname "$manifest_target")
+    if [[ -d "$PUSH_MANIFEST" || ! -w "$manifest_target" ]]; then
+      printf 'error: cannot write PUSH_MANIFEST %s\n' "$PUSH_MANIFEST" >&2
+      return 1
+    fi
+  fi
   backend_image=$(image_ref backend "$TAG")
   frontend_image=$(image_ref frontend "$TAG")
   if [[ -n "${REGISTRY_USERNAME:-}" ]]; then
@@ -193,7 +203,7 @@ push() {
   # build.yml attests these digests.
   if [[ -n "${PUSH_MANIFEST:-}" ]]; then
     printf '[{"kind":"backend","name":"%s","digest":"%s"},{"kind":"frontend","name":"%s","digest":"%s"}]\n' \
-      "${backend_image%:*}" "$backend_digest" "${frontend_image%:*}" "$frontend_digest" >"$PUSH_MANIFEST"
+      "${backend_image%:*}" "$backend_digest" "${frontend_image%:*}" "$frontend_digest" >"$PUSH_MANIFEST" || return 1
   fi
   printf '\nHelm values for the pushed images:\n'
   printf 'images:\n'
